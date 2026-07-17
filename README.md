@@ -1,6 +1,6 @@
-# Anira: the technical write-up
+# Anira, my health assistant: The setup
 
-Quick shape: Claude Code running headless on a $6 DigitalOcean droplet (1 vCPU, 1GB RAM, Ubuntu 24.04), reachable from my phone over Telegram. WHOOP data syncs every 2 hours, meals come in from CalWise, my calendar is readable, and a compact health snapshot is loaded in every session, with the full three-year history a file-read away. systemd keeps it alive. A watchdog keeps systemd honest. An external dead-man's switch keeps the watchdog honest.
+Claude Code running headless on a $6 DigitalOcean droplet (1 vCPU, 1GB RAM, Ubuntu 24.04), reachable from my phone over Telegram. WHOOP data syncs every 2 hours, meals come in from CalWise, my calendar is readable, and a compact health snapshot is loaded in every session, with the full three-year history a file-read away. systemd keeps it alive. A watchdog keeps systemd honest. An external dead-man's switch keeps the watchdog honest.
 
 ```mermaid
 flowchart LR
@@ -50,7 +50,7 @@ The split between rules and model judgment is explicit. Deterministic gates run 
 
 ## Keeping 1GB alive
 
-Anthropic's system requirements for Claude Code say 4GB of RAM or more. This box has 1. This is a conscious call I've made right now with the risk that OOM might kill the box. Three layers manage that risk:
+Anthropic's system requirements for Claude Code say 4GB of RAM or more. This one has 1GB. This is a conscious call I've made right now with the risk that OOM might kill the box. Three layers manage that risk:
 
 1. **systemd resilience.** `Restart=always`, `RestartSec=10`, and `StartLimitIntervalSec=0` so it never permanently gives up. `MemoryHigh=700M` applies reclaim pressure as the process nears the line (a soft ceiling, not a hard cap), and `OOMScoreAdjust=-500` biases the kernel's OOM killer toward picking something else. This is still not fool-proof.
 
@@ -66,19 +66,17 @@ Claude Code on a server wants a long-lived credential, and `claude setup-token` 
 
 ### WHOOP refresh tokens rotate
 
-WHOOP's refresh token is single-use: every refresh kills the old token, so exactly one process should ever own the refresh. I ran the sync from my laptop once while the server's timer was live and locked the box out until I re-authorized by hand.
+WHOOP's refresh token is single-use: every refresh kills the old token, so exactly one process should ever own the refresh. I ran the sync from my laptop once while the server's timer was live and locked the box out until I re-authorized manually.
 
 ### The orphan bridge
 
-The subtle one. The Telegram bridge is a background process the channel plugin tracks by pidfile, detached from the Claude process tree. When Claude dies, the bridge can survive as an orphan (adopted by PID 1, still holding Telegram's long-poll connection), and every freshly started bridge then gets HTTP 409 Conflict, forever. A restart of the service doesn't reliably clear it once the process has slipped outside the unit's cgroup. I'll be honest that I haven't fully root-caused the escape path; tmux plus a pidfile-managed background process gives it several candidates. So the watchdog hunts bridges whose parent is PID 1 and kills them before restart. If your bridge "restarts fine but never receives messages," this is probably you.
+This was quite frustrating. The Telegram bridge is a background process the channel plugin tracks, detached from the Claude process tree. When Claude dies, the bridge can survive as an orphan (adopted by PID 1, still holding Telegram's long-poll connection), and every freshly started bridge then gets HTTP 409 Conflict, forever. A restart of the service doesn't reliably clear it. I haven't fully root-caused why this happens; tmux plus a pidfile-managed background process gives it several candidates. So the watchdog hunts for bridges whose parent is PID 1 and kills them before restart. This has fixed it for now.
 
 ## Security
 
-This box is what Simon Willison calls the [lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/): private data (my medical history), untrusted input (anything I forward it), and a shell with network egress. And the agent runs with permission prompts disabled (it has to; nobody is there to approve), which is quite dangerous.
+This setu[p is what Simon Willison calls the [lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/): private data (my medical history), untrusted input (anything I forward it), and a shell with network egress. And the agent runs with permission prompts disabled (it has to; nobody is there to approve), which is quite dangerous.
 
-So how am I managing this? The Telegram bot answers exactly one allowlisted chat id and drops everything else, so strangers can't reach it at all. SSH is key-only, no password fallback. There's a `PreToolUse` guard hook that hard-blocks the worst commands (recursive deletes of critical paths, curl piped to shell, reads of credential files) even in bypass mode, plus deny rules on the SSH and credential paths. These reduce blast radius against the realistic threat, which is indirect prompt injection through a document or page I ask it to read. This is not fool-proof but the trade-off works for me.
-
-One thing to be clear-eyed about: the data doesn't stay on the box. Context goes to Anthropic's servers whenever Claude reasons over it, and messages transit Telegram's servers.
+So how am I managing this? The Telegram bot answers exactly one allowlisted chat id and drops everything else, so strangers can't reach it at all. SSH is key-only, no password fallback. There's a `PreToolUse` guard hook that hard-blocks the worst commands (recursive deletes of critical paths, curl piped to shell, reads of credential files) even in bypass mode, plus deny rules on the SSH and credential paths. These reduce blast radius against the realistic threat, which is indirect prompt injection through a document or page I ask it to read. This is not fool-proof but the trade-off works for me. Also, context goes to Anthropic's servers whenever Claude reasons over it, and messages transit Telegram's servers.
 
 
 ## What it costs

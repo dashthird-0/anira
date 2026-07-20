@@ -1,6 +1,10 @@
-# Anira, my health assistant: The setup
+# Anira, my health assistant
 
-Claude Code running headless on a $6 DigitalOcean droplet (1 vCPU, 1GB RAM, Ubuntu 24.04), reachable from my phone over Telegram. WHOOP data syncs every 2 hours, meals come in from CalWise, my calendar is readable, and a compact health snapshot is loaded in every session, with the full three-year history a file-read away. systemd keeps it alive. A watchdog keeps systemd honest. An external dead-man's switch keeps the watchdog honest.
+Write-up on what it does [here](https://msiddharth.com/writing/context-is-everything). Technical write-up below
+
+# The setup
+
+Claude Code running headless on a $6 DigitalOcean droplet (1 vCPU, 1GB RAM, Ubuntu 24.04), reachable from my phone over Telegram. WHOOP data syncs every 2 hours, meals come in from CalWise, my calendar is readable, and a compact health snapshot is loaded in every session, with the full three-year history a file-read away. systemd, a watchdog and an external dead-man's switch keeps the setup always-on.
 
 ```mermaid
 flowchart LR
@@ -33,7 +37,7 @@ New lab report? Drop the PDF on the box, the assistant reads it, updates the his
 
 A systemd timer runs every 2 hours: pull the last 7 days from the WHOOP API into SQLite, then regenerate the HEALTH.md block. `Persistent=true` on the timer means a rebooted box catches up on wake instead of silently skipping runs. The 7-day overlap, combined with UPSERTs keyed by WHOOP's own record IDs, makes each sync idempotent; late-arriving revisions (WHOOP re-scores sleep after the fact) just overwrite the row.
 
-Worth knowing before you build on WHOOP's API: you get cycle-level summaries (recovery, strain, sleep stages, HRV, resting heart rate), not the continuous heart-rate stream the app shows. Which is quite sad but it's what it is.
+WHOOP's API exposes limited data - you get cycle-level summaries (recovery, strain, sleep stages, HRV, resting heart rate), not the continuous heart-rate stream the app shows. Which is quite sad but it's what it is.
 
 ## The other two feeds
 
@@ -50,19 +54,19 @@ The split between rules and model judgment is explicit. Deterministic gates run 
 
 ## Keeping 1GB alive
 
-Anthropic's system requirements for Claude Code say 4GB of RAM or more. This one has 1GB. This is a conscious call I've made right now with the risk that OOM might kill the box. Three layers manage that risk:
+Anthropic's system requirements for Claude Code say 4GB of RAM or more. This one has 1GB. This is a conscious call I've made right now with the risk that OOM might kill the box. Mitigating this with the following:
 
 1. **systemd resilience.** `Restart=always`, `RestartSec=10`, and `StartLimitIntervalSec=0` so it never permanently gives up. `MemoryHigh=700M` applies reclaim pressure as the process nears the line (a soft ceiling, not a hard cap), and `OOMScoreAdjust=-500` biases the kernel's OOM killer toward picking something else. This is still not fool-proof.
 
 2. **A watchdog timer, every 10 minutes.** It self-heals before it alerts: kills orphaned bridge processes, clears systemd's `failed` state, detects dead sessions and expired auth (with a 90-second grace period so it doesn't kill a service that's still starting). If it auto-restarts more than 3 times in an hour, it escalates to me instead of looping. Alerts are rate-limited to one per 6 hours.
 
-3. **A dead-man's switch.** Every watchdog run pings a healthchecks.io check (period 10 minutes, grace 5). If the box, the network, or the watchdog itself dies, the silence triggers an external alert. This is the one failure class the on-box watchdog cannot self-report, and it has fired for real.
+3. **A dead-man's switch.** Every watchdog run pings a healthchecks.io check (period 10 minutes, grace 5). If the box, the network, or the watchdog itself dies, the silence triggers an external alert. 
 
 ## Learnings
 
 ### Claude billing
 
-Claude Code on a server wants a long-lived credential, and `claude setup-token` will happily generate a 1-year one. Don't. On my setup it flipped billing from the Max subscription to per-token API charges and swapped the model to Sonnet without any heads-up. I found out from the invoice. The fix: stay on interactive OAuth (log in once inside tmux; the credential auto-refreshes).
+Claude Code on a server wants a long-lived credential, and `claude setup-token` will happily generate a 1-year one. Don't. On my setup it flipped billing from the Max subscription to per-token API charges and swapped the model to Sonnet without any heads-up. I found out after I was billed the API charges. The fix: stay on interactive OAuth (log in once inside tmux; the credential auto-refreshes).
 
 ### WHOOP refresh tokens rotate
 
